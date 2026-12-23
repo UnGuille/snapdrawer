@@ -18,10 +18,22 @@ Snipping Tool must have the option to automatically save screenshots turned on (
 Take screenshots as usual, for example with `Win + Shift + S`. In the panel:
 
 - **Click a folder** to save the screenshot there.
-- **Press Space** to search your folders or type the name of a new one. `Enter` selects, numbers 1 to 6 select directly, and `Esc` sends it to the folder of the month.
+- **Press Space** to search your folders or type the name of a new one. `Enter` selects, numbers 1 to 9 select directly, and `Esc` sends it to the folder of the month.
 - **Do nothing** and after 6 seconds it goes to the folder of the month (`2026-12`).
 
 The panel never takes focus away from your game or app. Folders are created inside `Pictures\Screenshots`, where Windows saves screenshots.
+
+### Emojis and colors
+
+Give each folder an emoji and a color to spot it at a glance: **right-click a folder** in the panel, or press `F2` in the list. You can also do it at any time from the icon next to the clock → **Customize folders**.
+
+Search emojis in English or Spanish, or paste any with `Ctrl + V`. They only show in SnapDrawer; your folders in Windows don't change.
+
+### Lots of folders
+
+With more than 6 folders the list has two columns; with more than 16, the 6 most recent go first and the rest from A to Z. The search ignores accents (`musica` finds `Música`).
+
+### Older screenshots
 
 From the icon next to the clock you can also **organize your older screenshots** by month, and undo it.
 
