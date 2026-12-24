@@ -6,7 +6,7 @@
 Persistent
 
 ; Publish.cmd changes the version; there is no need to edit it by hand.
-global APP_VERSION := "1.1.0"
+global APP_VERSION := "1.1.1"
 global REPO := "UnGuille/snapdrawer"
 global VERSION_URL := "https://api.github.com/repos/" REPO "/releases/latest"
 global DOWNLOADS_URL := "https://github.com/" REPO "/releases/download/"
@@ -43,7 +43,8 @@ global newVersion := 0        ; newer version found: {version, url, sha}
 ; Panel state. mode: "" (hidden), capture, pick, style, done, confirm, update, notice
 global P := {mode: "", path: "", filed: false, thumb: 0, zones: [], mx: -1, my: -1, x: 0, y: 0
     , typed: "", sel: 1, start: 0, end: 0, lastTick: 0, title: "", detail: "", items: []
-    , folders: [], recent: 0, chips: 0, cols: 1, rows: 1, top: 0, customizing: false, folder: "", back: "", emojis: []}
+    , folders: [], recent: 0, chips: 0, cols: 1, rows: 1, top: 0, customizing: false, folder: "", back: "", emojis: []
+    , clicked: false, rest: 0}
 
 DirCreate(SHOTS_DIR)
 global hGdiplus := DllCall("LoadLibrary", "Str", "gdiplus", "Ptr"), gdipToken := 0
@@ -55,12 +56,16 @@ DllCall("gdiplus\GdiplusStartup", "UPtr*", &gdipToken, "Ptr", gdipInput, "Ptr", 
 global Panel := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x80000 +E0x08000000", "SnapDrawer")
 OnMessage(0x0200, OnMouseMoved)
 OnMessage(0x02A3, OnMouseLeft)
+OnMessage(0x0201, OnClickPressed)
+OnMessage(0x0204, OnClickPressed)    ; right click
 OnMessage(0x0202, OnClickReleased)
 OnMessage(0x0205, OnClickReleased)   ; right click
 OnMessage(0x020A, OnWheel)
 OnMessage(0x0020, OnCursorAsked)
+OnMessage(0x0021, (wp, lp, msg, hwnd) => hwnd = Panel.Hwnd ? 3 : "")   ; clicking the panel doesn't activate it
 
-HotIf((*) => P.mode = "capture")
+; Only with the mouse over the panel: if you are typing, the key is yours.
+HotIf((*) => P.mode = "capture" && HasKeyboard())
 try Hotkey(PICK_KEY, (*) => OpenPicker())
 catch {   ; the key in the settings does not exist
     PICK_KEY := "Space"
@@ -296,7 +301,8 @@ ShowCapture(path) {
     FreeThumb()
     P.path := path, P.filed := false
     P.thumb := MakeThumb(path, 78, 52)
-    P.customizing := false
+    P.customizing := P.clicked := false
+    ForgetMouse()
     ShowChips()
 }
 
@@ -308,6 +314,19 @@ ShowChips() {
 
 ; The panel has a screenshot that is not in its folder yet.
 HoldsScreenshot() => P.mode = "capture" || P.mode = "pick" || P.mode = "style"
+
+; The keyboard is only for the panel while the mouse is over it, or after you click it.
+HasKeyboard() => P.mx >= 0 || P.clicked
+
+; If the panel appears right under the mouse, it doesn't count as pointing at it until you move the mouse.
+ForgetMouse() {
+    P.mx := P.my := -1, P.rest := CursorSpot()
+}
+
+CursorSpot() {
+    DllCall("GetCursorPos", "Int64*", &spot := 0)
+    return spot
+}
 
 Notify(title, detail) {
     P.title := title, P.detail := detail
@@ -332,7 +351,15 @@ OpenPicker(select := "") {
             P.sel := i
     KeepVisible()
     SetMode("pick", 30)
-    ListenKeyboard()
+    SyncKeyboard()
+}
+
+; Takes the keyboard or gives it back, depending on where the mouse is.
+SyncKeyboard() {
+    if !((P.mode = "pick" || P.mode = "style") && HasKeyboard())
+        ReleaseKeyboard()
+    else if !keyboard
+        ListenKeyboard()
 }
 
 ; The keyboard types into the panel without taking focus from your window.
@@ -364,7 +391,7 @@ SetMode(mode, seconds := 0) {
                 MonitorGetWorkArea(A_Index, &x1, &y1, &x2, &y2)
         }
         P.x := (x1 + x2) // 2, P.y := y2 - Round(20 * SCALE)
-        P.mx := P.my := -1
+        ForgetMouse()
     }
     P.mode := mode, P.start := P.lastTick := A_TickCount
     P.end := seconds ? A_TickCount + seconds * 1000 : 0
@@ -376,7 +403,7 @@ SetMode(mode, seconds := 0) {
 HidePanel() {
     ReleaseKeyboard()
     SetTimer(Tick, 0)
-    P.mode := "", P.customizing := false
+    P.mode := "", P.customizing := P.clicked := false
     Panel.Hide()
     FreeThumb()
 }
@@ -389,7 +416,7 @@ Dismiss() {
         HidePanel()
 }
 
-CursorShows() => Mod(A_TickCount - P.start, 1000) < 550
+CursorShows() => HasKeyboard() && Mod(A_TickCount - P.start, 1000) < 550
 
 Tick() {
     now := A_TickCount
@@ -558,7 +585,7 @@ SetStyle(what, value) {
 CustomizeFolders(*) {
     if HoldsScreenshot()
         FileInMonth()
-    P.path := "", P.filed := true, P.customizing := true
+    P.path := "", P.filed := true, P.customizing := P.clicked := true
     OpenPicker()
 }
 
@@ -570,7 +597,7 @@ OpenStyle(name) {
     P.back := P.mode, P.folder := name, P.typed := ""
     RefreshEmojis()
     SetMode("style", 30)
-    ListenKeyboard()
+    SyncKeyboard()
 }
 
 ; Goes back to where you were. choose = also puts the selected emoji (Enter)
@@ -746,7 +773,7 @@ EmojiList() {
 ; ==================== Mouse ====================
 
 OnMouseMoved(wp, lp, msg, hwnd) {
-    if (hwnd != Panel.Hwnd)
+    if (hwnd != Panel.Hwnd || P.mx < 0 && CursorSpot() = P.rest)
         return
     if (P.mx < 0) {   ; asks to be told when the mouse leaves
         t := Buffer(24, 0)
@@ -754,6 +781,7 @@ OnMouseMoved(wp, lp, msg, hwnd) {
         DllCall("TrackMouseEvent", "Ptr", t)
     }
     P.mx := (lp & 0xFFFF) / SCALE - SHADOW, P.my := ((lp >> 16) & 0xFFFF) / SCALE - SHADOW
+    SyncKeyboard()
     Draw()
 }
 
@@ -761,8 +789,17 @@ OnMouseLeft(wp, lp, msg, hwnd) {
     if (hwnd != Panel.Hwnd)
         return
     P.mx := P.my := -1
+    SyncKeyboard()
     if (P.mode != "")
         Draw()
+}
+
+; After a click the keyboard stays in the panel, until you click somewhere else.
+OnClickPressed(wp, lp, msg, hwnd) {
+    if (hwnd != Panel.Hwnd)
+        return
+    P.clicked := true, P.rest := 0
+    OnMouseMoved(wp, lp, msg, hwnd)
 }
 
 OnClickReleased(wp, lp, msg, hwnd) {
@@ -863,7 +900,7 @@ DrawCapture(height) {
     try month := MonthOf(P.path)
     catch
         month := "this month's folder"
-    DrawText("Goes to " month "  ·  " PICK_KEY " to choose", 108, 43, 280, 20, FONT, 12.5, C.text2)
+    DrawText("Goes to " month (HasKeyboard() ? "  ·  " PICK_KEY " to choose" : ""), 108, 43, 280, 20, FONT, 12.5, C.text2)
     CloseButton()
 
     for chip in P.chips.list
@@ -920,6 +957,8 @@ DrawPicker(height) {
             foot := "Esc closes"
         foot := "Enter selects  ·  F2 emoji and color  ·  " foot
     }
+    if !HasKeyboard()
+        foot := "Point here or click to type"
     DrawText(foot, 24, height - 36, PANEL_W - 48, 24, FONT, 12, C.text3)
 }
 
@@ -956,7 +995,7 @@ DrawStyle(height) {
         DrawEmoji(e, x + 20, y + 20, 20)
     }
     DrawScroll(154, EMOJI_ROWS * 40, EMOJI_ROWS, Ceil(P.emojis.Length / EMOJI_COLS))
-    DrawText("Ctrl+V pastes any emoji  ·  Enter finishes  ·  Esc goes back", 24, height - 36, PANEL_W - 48, 24, FONT, 12, C.text3)
+    DrawText(HasKeyboard() ? "Ctrl+V pastes any emoji  ·  Enter finishes  ·  Esc goes back" : "Point here or click to type", 24, height - 36, PANEL_W - 48, 24, FONT, 12, C.text3)
 }
 
 SetColor(color) {

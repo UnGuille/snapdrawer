@@ -18,10 +18,10 @@ Snipping Tool must have the option to automatically save screenshots turned on (
 Take screenshots as usual, for example with `Win + Shift + S`. In the panel:
 
 - **Click a folder** to save the screenshot there.
-- **Press Space** to search your folders or type the name of a new one. `Enter` selects, numbers 1 to 9 select directly, and `Esc` sends it to the folder of the month.
+- **Point at the panel and press Space** to search your folders or type the name of a new one. `Enter` selects, numbers 1 to 9 select directly, and `Esc` sends it to the folder of the month.
 - **Do nothing** and after 6 seconds it goes to the folder of the month (`2026-12`).
 
-The panel never takes focus away from your game or app. Folders are created inside `Pictures\Screenshots`, where Windows saves screenshots.
+The panel never interrupts your typing: it only uses the keyboard while the mouse is over it, or after you click it. Folders are created inside `Pictures\Screenshots`, where Windows saves screenshots.
 
 ### Emojis and colors
 
