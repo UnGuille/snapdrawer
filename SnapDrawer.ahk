@@ -6,7 +6,7 @@
 Persistent
 
 ; Publish.cmd changes the version; there is no need to edit it by hand.
-global APP_VERSION := "1.1.1"
+global APP_VERSION := "1.2.0"
 global REPO := "UnGuille/snapdrawer"
 global VERSION_URL := "https://api.github.com/repos/" REPO "/releases/latest"
 global DOWNLOADS_URL := "https://github.com/" REPO "/releases/download/"
@@ -37,6 +37,7 @@ global G := 0                 ; GDI+ surface being drawn on
 global known := Map()         ; screenshots already seen
 global queue := []            ; new screenshots waiting for their turn
 global styles := LoadStyles() ; emoji and color of each folder
+global pinnedName := IniRead(DATA_DIR "\state.ini", "State", "pinned", "")   ; folder where everything goes until you turn it off
 global keyboard := 0          ; InputHook while you pick a folder
 global request := 0           ; GitHub query in progress
 global newVersion := 0        ; newer version found: {version, url, sha}
@@ -44,7 +45,7 @@ global newVersion := 0        ; newer version found: {version, url, sha}
 global P := {mode: "", path: "", filed: false, thumb: 0, zones: [], mx: -1, my: -1, x: 0, y: 0
     , typed: "", sel: 1, start: 0, end: 0, lastTick: 0, title: "", detail: "", items: []
     , folders: [], recent: 0, chips: 0, cols: 1, rows: 1, top: 0, customizing: false, folder: "", back: "", emojis: []
-    , clicked: false, rest: 0}
+    , clicked: false, rest: 0, mixing: false, pinning: false, drag: "", hue: 0, sat: 0, val: 0}
 
 DirCreate(SHOTS_DIR)
 global hGdiplus := DllCall("LoadLibrary", "Str", "gdiplus", "Ptr"), gdipToken := 0
@@ -134,7 +135,7 @@ Watch() {
     if !FileReady(queue[1])
         return
     if (P.mode = "capture")
-        FileInMonth()
+        FileAuto()
     ShowCapture(queue.RemoveAt(1))
 }
 
@@ -215,9 +216,22 @@ MoveInto(path, folder) {
     return ""
 }
 
-FileInMonth() {
+; Where a screenshot goes if you don't choose: the pinned folder or, without one, its month.
+AutoFolder(path) => Pinned() || MonthOf(path)
+
+; "" if there is none, or if that folder no longer exists.
+Pinned() => pinnedName != "" && DirExist(SHOTS_DIR "\" pinnedName) ? pinnedName : ""
+
+; Every screenshot goes to this folder until you change it. "" = turn it off
+PinFolder(name) {
+    global pinnedName := name
+    IniWrite(name, DATA_DIR "\state.ini", "State", "pinned")
+    UpdateTrayIcon()
+}
+
+FileAuto() {
     if !P.filed
-        try MoveInto(P.path, MonthOf(P.path))
+        try MoveInto(P.path, AutoFolder(P.path))
     HidePanel()
 }
 
@@ -227,7 +241,7 @@ FileIn(folder) {
         Notify("Couldn't move the screenshot", "It is still in your screenshots folder.")
         return
     }
-    P.path := moved, P.filed := true, P.folder := folder, P.title := "Saved in " folder
+    P.path := moved, P.filed := true, P.folder := folder
     SetMode("done", 3.5)
 }
 
@@ -235,7 +249,7 @@ FileIn(folder) {
 
 AskOrganize(*) {
     if HoldsScreenshot()
-        FileInMonth()
+        FileAuto()
     n := LooseScreenshots().Length
     if !n {
         Notify("Everything is in order", "There are no screenshots without a folder.")
@@ -267,7 +281,7 @@ OrganizeOlder() {
 
 UndoOrganize(*) {
     if HoldsScreenshot()
-        FileInMonth()
+        FileAuto()
     if !FileExist(ORGANIZED_LOG) {
         Notify("Nothing to undo", "You haven't organized older screenshots yet.")
         return
@@ -301,9 +315,13 @@ ShowCapture(path) {
     FreeThumb()
     P.path := path, P.filed := false
     P.thumb := MakeThumb(path, 78, 52)
-    P.customizing := P.clicked := false
+    P.customizing := P.pinning := P.clicked := false
     ForgetMouse()
-    ShowChips()
+    ; With a pinned folder nothing is asked: it is saved and a small notice tells you.
+    if Pinned()
+        FileIn(Pinned())
+    else
+        ShowChips()
 }
 
 ShowChips() {
@@ -336,7 +354,7 @@ Notify(title, detail) {
 ; Notifies without losing the screenshot that was in the panel.
 NotifySafely(title, detail) {
     if HoldsScreenshot()
-        FileInMonth()
+        FileAuto()
     Notify(title, detail)
 }
 
@@ -366,7 +384,7 @@ SyncKeyboard() {
 ListenKeyboard() {
     global keyboard
     keyboard := InputHook("L1000")
-    keyboard.KeyOpt("{Enter}{NumpadEnter}{Esc}{Up}{Down}{Left}{Right}{PgUp}{PgDn}{Tab}{Backspace}{F2}v", "NS")
+    keyboard.KeyOpt("{Enter}{NumpadEnter}{Esc}{Up}{Down}{Left}{Right}{PgUp}{PgDn}{Tab}{Backspace}{F2}{F3}v", "NS")
     keyboard.OnChar := OnTyped
     keyboard.OnKeyDown := OnKeyPressed
     keyboard.Start()
@@ -403,7 +421,7 @@ SetMode(mode, seconds := 0) {
 HidePanel() {
     ReleaseKeyboard()
     SetTimer(Tick, 0)
-    P.mode := "", P.customizing := P.clicked := false
+    P.mode := "", P.customizing := P.pinning := P.clicked := P.mixing := false, P.drag := ""
     Panel.Hide()
     FreeThumb()
 }
@@ -411,7 +429,7 @@ HidePanel() {
 ; Same as the X: the screenshot is never lost, it goes to its month.
 Dismiss() {
     if HoldsScreenshot()
-        FileInMonth()
+        FileAuto()
     else
         HidePanel()
 }
@@ -424,7 +442,7 @@ Tick() {
         P.start += now - P.lastTick, P.end += now - P.lastTick
     P.lastTick := now
     ; Clicking elsewhere closes the picker, so it doesn't hold on to your keyboard.
-    if ((P.mode = "pick" || P.mode = "style") && P.mx < 0 && (GetKeyState("LButton", "P") || GetKeyState("RButton", "P")))
+    if ((P.mode = "pick" || P.mode = "style") && P.mx < 0 && !P.drag && (GetKeyState("LButton", "P") || GetKeyState("RButton", "P")))
         return Dismiss()
     if (P.end && now >= P.end)
         return Dismiss()
@@ -440,6 +458,10 @@ RefreshItems() {
         exists := exists || item.name = name
     if !exists
         P.items.Push({name: name, isNew: true})
+    if (P.pinning && P.typed = "" && Pinned()) {
+        P.items.InsertAt(1, {name: "Turn off (save by month)", isNew: false, off: true})
+        P.sel := Min(2, P.items.Length)
+    }
     ; The panel grows if it has to, but doesn't shrink while you type: the search box stays still.
     P.rows := Max(P.rows, 1, Min(Ceil(P.items.Length / P.cols), P.cols = 1 ? MAX_ROWS : MAX_ROWS_WIDE))
 }
@@ -458,6 +480,8 @@ OnTyped(ih, chars) {
             SetTimer(Pick.Bind(Integer(A_LoopField)), -1)
             return
         }
+        if (P.mode = "style" && P.mixing && !(A_LoopField ~= "i)^[0-9a-f]$" && StrLen(P.typed) < 6))
+            continue
         if (P.typed != "" || A_LoopField != " ")
             P.typed .= A_LoopField
     }
@@ -476,8 +500,12 @@ TypedChanged() {
     P.end := A_TickCount + 30000
     if (P.mode = "pick")
         RefreshItems()
-    else
+    else if !P.mixing
         RefreshEmojis()
+    else if (StrLen(P.typed) = 6) {
+        ReadHsv(color := 0xFF000000 | Integer("0x" P.typed))
+        KeepStyle("color", color)
+    }
     Draw()
 }
 
@@ -490,8 +518,11 @@ OnKeyPressed(ih, vk, sc) {
         case "Enter", "NumpadEnter": SetTimer(picking ? Pick.Bind(P.sel) : FinishStyle.Bind(true), -1)
         case "Escape": SetTimer(picking ? Dismiss : FinishStyle.Bind(false), -1)
         case "F2":
-            if (picking && P.items.Length)
+            if (picking && P.items.Length && !IsOff(P.items[P.sel]))
                 SetTimer(OpenStyle.Bind(P.items[P.sel].name), -1)
+        case "F3":
+            if picking
+                SetTimer(TogglePin.Bind(P.sel), -1)
         case "Up": MoveSelection(-cols)
         case "Down": MoveSelection(cols)
         case "Left": MoveSelection(-1)
@@ -511,12 +542,17 @@ PasteText(text) {
     if (P.mode = "pick") {
         P.typed .= SubStr(ValidName(text), 1, 100)
         TypedChanged()
+    } else if P.mixing {
+        if RegExMatch(text, "i)^#?([0-9a-f]{6})$", &code)
+            P.typed := StrUpper(code[1]), TypedChanged()
     } else if (text != "" && StrLen(text) <= 16 && Ord(text) >= 0x203C && !(text ~= "[\w\s|]")) {
         SetStyle("emoji", text)   ; any emoji, even if it is not in the list
     }
 }
 
 MoveSelection(step) {
+    if (P.mode = "style" && P.mixing)
+        return
     n := P.mode = "pick" ? P.items.Length : P.emojis.Length
     if n {
         target := P.sel + step
@@ -541,10 +577,51 @@ KeepVisible() {
 Pick(i) {
     if (P.mode != "pick" || i > P.items.Length)
         return
-    if P.customizing
+    if P.pinning
+        TogglePin(i)
+    else if P.customizing
         OpenStyle(P.items[i].name)
     else
         FileIn(P.items[i].name)
+}
+
+; ==================== Pinned folder ====================
+
+; Opens the list to choose where the next screenshots go.
+ChoosePinned(*) {
+    if HoldsScreenshot()
+        FileAuto()
+    P.path := "", P.filed := true, P.customizing := false, P.pinning := P.clicked := true
+    OpenPicker()
+}
+
+IsOff(item) => item.HasOwnProp("off")
+
+; Pins the folder of that row, or turns it off if it already was. If there is a screenshot waiting, it goes there too.
+TogglePin(i) {
+    if (P.mode != "pick" || i > P.items.Length)
+        return
+    item := P.items[i]
+    if (IsOff(item) || !P.pinning && item.name = Pinned())
+        PinFolder("")
+    else {
+        try DirCreate(SHOTS_DIR "\" item.name)
+        catch
+            return
+        PinFolder(item.name)
+        if !(P.pinning || P.customizing)
+            return FileIn(item.name)
+    }
+    if P.pinning
+        Notify(Pinned() ? "Now saving in " Pinned() : "Turned off", Pinned() ? "Every screenshot, until you change it." : "Screenshots go by month again.")
+    else
+        Draw()
+}
+
+; From the notice of a screenshot that was just saved.
+KeepHere(on) {
+    PinFolder(on ? P.folder : "")
+    SetMode("done", 3.5)
 }
 
 ; ==================== Emoji and color of each folder ====================
@@ -566,11 +643,22 @@ StyleOf(name) => styles.Has(name) ? styles[name] : {emoji: "", color: 0}
 
 ; Changes the emoji or the color of the open folder; choosing the same one again removes it.
 SetStyle(what, value) {
+    KeepStyle(what, StyleOf(P.folder).%what% = value ? (what = "emoji" ? "" : 0) : value)
+}
+
+KeepStyle(what, value, save := true) {
     style := StyleOf(P.folder)
-    style.%what% := style.%what% = value ? (what = "emoji" ? "" : 0) : value
+    style.%what% := value
     styles[P.folder] := style
     if (style.emoji = "" && !style.color)
         styles.Delete(P.folder)
+    if save
+        SaveStyles()
+    P.end := A_TickCount + 30000
+    Draw()
+}
+
+SaveStyles() {
     text := ""
     for name, s in styles
         text .= name "|" s.emoji "|" s.color "`n"
@@ -578,14 +666,14 @@ SetStyle(what, value) {
         FileOpen(DATA_DIR "\folders.tmp", "w", "UTF-8").Write(text)
         FileMove(DATA_DIR "\folders.tmp", DATA_DIR "\folders.txt", true)
     }
-    P.end := A_TickCount + 30000
-    Draw()
+    if (P.folder = Pinned())
+        UpdateTrayIcon()
 }
 
 CustomizeFolders(*) {
     if HoldsScreenshot()
-        FileInMonth()
-    P.path := "", P.filed := true, P.customizing := P.clicked := true
+        FileAuto()
+    P.path := "", P.filed := true, P.pinning := false, P.customizing := P.clicked := true
     OpenPicker()
 }
 
@@ -594,7 +682,7 @@ OpenStyle(name) {
         try DirCreate(SHOTS_DIR "\" name)
         catch
             return
-    P.back := P.mode, P.folder := name, P.typed := ""
+    P.back := P.mode, P.folder := name, P.typed := "", P.mixing := false
     RefreshEmojis()
     SetMode("style", 30)
     SyncKeyboard()
@@ -604,6 +692,8 @@ OpenStyle(name) {
 FinishStyle(choose) {
     if (P.mode != "style")
         return
+    if P.mixing
+        return ToggleMixer()
     if (choose && P.sel && P.emojis[P.sel] != StyleOf(P.folder).emoji)
         SetStyle("emoji", P.emojis[P.sel])
     if (P.back = "capture")
@@ -780,13 +870,18 @@ OnMouseMoved(wp, lp, msg, hwnd) {
         NumPut("UInt", 24, "UInt", 2, "Ptr", hwnd, t)
         DllCall("TrackMouseEvent", "Ptr", t)
     }
-    P.mx := (lp & 0xFFFF) / SCALE - SHADOW, P.my := ((lp >> 16) & 0xFFFF) / SCALE - SHADOW
+    ; Signed, because while dragging the mouse can go past the edge.
+    P.mx := (lp << 48 >> 48) / SCALE - SHADOW, P.my := (lp << 32 >> 48) / SCALE - SHADOW
+    if P.drag {
+        P.mx := Max(0, P.mx)
+        return DragColor()
+    }
     SyncKeyboard()
     Draw()
 }
 
 OnMouseLeft(wp, lp, msg, hwnd) {
-    if (hwnd != Panel.Hwnd)
+    if (hwnd != Panel.Hwnd || P.drag)
         return
     P.mx := P.my := -1
     SyncKeyboard()
@@ -800,11 +895,26 @@ OnClickPressed(wp, lp, msg, hwnd) {
         return
     P.clicked := true, P.rest := 0
     OnMouseMoved(wp, lp, msg, hwnd)
+    if (msg = 0x0201 && P.mode = "style" && P.mixing) {
+        x := (lp & 0xFFFF) / SCALE - SHADOW, y := ((lp >> 16) & 0xFFFF) / SCALE - SHADOW
+        P.drag := Inside(ShadeArea(), x, y) ? "shade" : y >= 282 && y < 312 ? "hue" : ""
+        if P.drag {
+            P.mx := x, P.my := y
+            DllCall("SetCapture", "Ptr", hwnd)
+            DragColor()
+        }
+    }
 }
 
 OnClickReleased(wp, lp, msg, hwnd) {
     if (hwnd != Panel.Hwnd)
         return
+    if P.drag {
+        P.drag := ""
+        DllCall("ReleaseCapture")
+        SaveStyles()
+        return 0
+    }
     x := (lp & 0xFFFF) / SCALE - SHADOW, y := ((lp >> 16) & 0xFFFF) / SCALE - SHADOW
     for z in P.zones
         if Inside(z, x, y) {
@@ -815,7 +925,7 @@ OnClickReleased(wp, lp, msg, hwnd) {
 }
 
 OnWheel(wp, lp, msg, hwnd) {
-    if (hwnd != Panel.Hwnd || P.mode != "pick" && P.mode != "style")
+    if (hwnd != Panel.Hwnd || P.mode != "pick" && P.mode != "style" || P.mixing && P.mode = "style")
         return
     total := P.mode = "pick" ? Ceil(P.items.Length / P.cols) - P.rows : Ceil(P.emojis.Length / EMOJI_COLS) - EMOJI_ROWS
     P.top := Max(0, Min(total, P.top + ((wp >> 16) & 0x8000 ? 1 : -1)))
@@ -873,7 +983,8 @@ Draw() {
         case "capture": DrawCapture(height)
         case "pick": DrawPicker(height)
         case "style": DrawStyle(height)
-        case "done": DrawMessage(0xE73E, [["Change", (*) => OpenPicker(), false], ["Show", (*) => ShowInFolder(), false]])
+        case "done": DrawMessage(0xE73E, [["Change", (*) => OpenPicker(), false]
+            , P.folder = Pinned() ? ["Turn off", (*) => KeepHere(false), false] : ["Keep here", (*) => KeepHere(true), false]])
         case "confirm": DrawMessage(0xF12B, [["Organize", (*) => OrganizeOlder(), true], ["Not now", (*) => HidePanel(), false]])
         case "update": DrawMessage(0xE896, [["Update", (*) => InstallUpdate(), true], ["Later", (*) => HidePanel(), false]])
         case "notice": DrawMessage(0xF12B, [])
@@ -897,7 +1008,7 @@ DrawCapture(height) {
     else
         Box(16, 16, 78, 52, 8, C.chip)
     DrawText("Screenshot ready", 108, 20, 260, 22, FONT_BOLD, 15, C.text)
-    try month := MonthOf(P.path)
+    try month := AutoFolder(P.path)
     catch
         month := "this month's folder"
     DrawText("Goes to " month (HasKeyboard() ? "  ·  " PICK_KEY " to choose" : ""), 108, 43, 280, 20, FONT, 12.5, C.text2)
@@ -918,7 +1029,7 @@ DrawCapture(height) {
 }
 
 DrawPicker(height) {
-    DrawSearch(12, P.customizing ? "Which folder do you want to customize?" : "Search or type a new folder")
+    DrawSearch(12, P.pinning ? "Where should the next screenshots go?" : P.customizing ? "Which folder do you want to customize?" : "Search or type a new folder")
     if !P.items.Length
         DrawText("No folders yet: type a name", 24, 60, 340, 38, FONT, 13, C.text2)
     w := (PANEL_W - 24 - (P.cols - 1) * 4) / P.cols
@@ -927,36 +1038,38 @@ DrawPicker(height) {
         if (i > P.items.Length)
             break
         item := P.items[i], x := 12 + Mod(A_Index - 1, P.cols) * (w + 4), y := 60 + (A_Index - 1) // P.cols * 38
-        edit := OpenStyle.Bind(item.name)
-        onEdit := Zone(x + w - 34, y + 5, 28, 28, edit)
-        over := Zone(x, y, w, 38, Pick.Bind(i), edit)
+        off := IsOff(item), isPinned := !off && item.name = Pinned(), edit := off ? 0 : OpenStyle.Bind(item.name)
+        onEdit := onPin := false
+        if !off {
+            onEdit := Zone(x + w - 34, y + 5, 28, 28, edit)
+            onPin := Zone(x + w - 62, y + 5, 28, 28, TogglePin.Bind(i))
+        }
+        over := Zone(x, y, w, 38, Pick.Bind(i), edit), painted := !off && StyleOf(item.name).color
         if (over || i = P.sel)
             Box(x, y + 1, w, 36, 8, C.chip)
-        if item.isNew
-            DrawIcon(0xE710, x + 8, y + 6, 26, 26, 11, C.text, 1)
+        if (item.isNew || off)
+            DrawIcon(off ? 0xE787 : 0xE710, x + 8, y + 6, 26, 26, off ? 14 : 11, C.text, 1)
         else
-            DrawTile(item.name, x + 8, y + 6, 26)
-        DrawText(item.isNew ? "Create “" item.name "”" : item.name, x + 44, y, w - 80, 38, FONT, 14, C.text)
-        if over {   ; emoji and color
-            if onEdit
-                Box(x + w - 34, y + 5, 28, 28, 14, C.hover)
-            DrawIcon(0xE790, x + w - 34, y + 5, 28, 28, 13, onEdit ? C.text : C.text2, 1)
-        } else if (P.typed = "" && i <= 9 && !NamesWithDigit(i))
-            DrawText(i, x + w - 34, y, 28, 38, FONT, 12, C.text3, 1)
+            DrawTile(item.name, x + 8, y + 6, 26), PaintName(item.name, x + 40, y + 4, w - 44, 30, over || i = P.sel)
+        DrawText(item.isNew ? "Create “" item.name "”" : item.name, x + 50, y, w - (over && !off ? 114 : 86), 38, FONT, 14, C.text)
+        if (over && !off) {   ; pin, and emoji and color
+            if (onEdit || onPin)
+                Box(x + w - (onEdit ? 34 : 62), y + 5, 28, 28, 14, C.hover)
+            DrawIcon(isPinned ? 0xE77A : 0xE718, x + w - 62, y + 5, 28, 28, 13, onPin || painted ? C.text : C.text2, 1)
+            DrawIcon(0xE790, x + w - 34, y + 5, 28, 28, 13, onEdit || painted ? C.text : C.text2, 1)
+        } else if isPinned
+            DrawIcon(0xE840, x + w - 34, y + 5, 28, 28, 13, C.text, 1)
+        else if (P.typed = "" && i <= 9 && !NamesWithDigit(i))
+            DrawText(i, x + w - 34, y, 28, 38, FONT, 12, painted ? 0xC0FFFFFF : C.text3, 1)
     }
     ; Under the recent ones, from A to Z.
-    if (P.typed = "" && P.recent && !P.top)
+    if (P.typed = "" && P.recent && !P.top && !IsOff(P.items[1]))
         Box(20, 60 + P.recent / P.cols * 38 - 0.5, PANEL_W - 40, 1, 0.5, C.line)
     DrawScroll(60, P.rows * 38, P.rows, Ceil(P.items.Length / P.cols))
 
-    if P.customizing
-        foot := "Enter customizes  ·  Esc closes"
-    else {
-        try foot := P.filed ? "Esc leaves it where it is" : "Esc sends it to " MonthOf(P.path)
-        catch
-            foot := "Esc closes"
-        foot := "Enter selects  ·  F2 emoji and color  ·  " foot
-    }
+    foot := P.pinning ? "Enter keeps saving there  ·  F2 emoji and color  ·  Esc closes"
+        : P.customizing ? "Enter customizes  ·  Esc closes"
+        : "Enter selects  ·  F2 emoji and color  ·  F3 keep saving here"
     if !HasKeyboard()
         foot := "Point here or click to type"
     DrawText(foot, 24, height - 36, PANEL_W - 48, 24, FONT, 12, C.text3)
@@ -966,8 +1079,9 @@ DrawStyle(height) {
     style := StyleOf(P.folder)
     DrawTile(P.folder, 16, 14, 40)
     w := TextWidth("Done", FONT, 13) + 28
-    DrawText(P.folder, 68, 14, PANEL_W - 100 - w, 40, FONT_BOLD, 15, C.text)
-    DrawButton("Done", PANEL_W - 16 - w, 18, w, 32, FinishStyle.Bind(false), true)
+    PaintName(P.folder, 62, 18, Min(TextWidth(P.folder, FONT_BOLD, 15) + 24, PANEL_W - 90 - w), 32)
+    DrawText(P.folder, 74, 14, PANEL_W - 114 - w, 40, FONT_BOLD, 15, C.text)
+    DrawButton("Done", PANEL_W - 16 - w, 18, w, 32, (*) => (P.mixing := false, FinishStyle(false)), true)
 
     ; Colors; the first one is "no color".
     Loop COLORS.Length + 1 {
@@ -981,6 +1095,19 @@ DrawStyle(height) {
             DrawIcon(0xE711, x + 4, 71, 20, 20, 8, C.text2, 1)
     }
 
+    ; The last one is any color you want.
+    x := 16 + (COLORS.Length + 1) * 38, own := style.color && !IsPreset(style.color)
+    over := Zone(x - 5, 64, 38, 34, ToggleMixer), size := over ? 22 : 20
+    if (own || P.mixing)
+        Box(x + 1, 68, 26, 26, 13, 0, C.text)
+    if own
+        Box(x + 14 - size / 2, 81 - size / 2, size, size, size / 2, style.color)
+    else
+        HueBox(x + 14 - size / 2, 81 - size / 2, size, size, size / 2)
+    DrawIcon(0xE710, x + 4, 71, 20, 20, 9, 0xFFFFFFFF, 1)
+
+    if P.mixing
+        return DrawMixer(height)
     DrawSearch(106, "Search an emoji")
     if !P.emojis.Length
         DrawText("Not in the list. Copy any emoji and paste it with Ctrl+V.", 24, 154, 380, 40, FONT, 13, C.text2)
@@ -998,7 +1125,121 @@ DrawStyle(height) {
     DrawText(HasKeyboard() ? "Ctrl+V pastes any emoji  ·  Enter finishes  ·  Esc goes back" : "Point here or click to type", 24, height - 36, PANEL_W - 48, 24, FONT, 12, C.text3)
 }
 
+; Color picker: a square with the shades, a bar with the hues, and the code to type or paste it.
+DrawMixer(height) {
+    color := StyleOf(P.folder).color
+    Box(12, 106, 170, 40, 10, C.field, C.line)
+    DrawText("#", 24, 106, 16, 40, FONT, 14, C.text3)
+    DrawText(P.typed = "" ? Format("{:06X}", color & 0xFFFFFF) : P.typed, 38, 106, 130, 40, FONT, 14, P.typed = "" ? C.text2 : C.text)
+    if (P.typed != "" && CursorShows())
+        Box(39 + TextWidth(P.typed, FONT, 14), 117, 1.5, 18, 0.7, C.text)
+    ; Your own colors that other folders already use.
+    used := Map(), x := 196
+    for name, s in styles {
+        if (!s.color || IsPreset(s.color) || used.Has(s.color) || used.Count = 6 || name = P.folder)
+            continue
+        used[s.color] := true
+        size := Zone(x, 109, 34, 34, UseColor.Bind(s.color)) ? 22 : 20
+        Box(x + 17 - size / 2, 126 - size / 2, size, size, size / 2, s.color, C.line)
+        x += 36
+    }
+
+    a := ShadeArea(), b := HueArea()
+    GradientBox(a, 10, 0xFFFFFFFF, HsvColor(P.hue, 1, 1), false)
+    GradientBox(a, 10, 0x00000000, 0xFF000000, true)
+    HueBox(b.x, b.y, b.w, b.h, 7)
+    x := a.x + P.sat * a.w, y := a.y + (1 - P.val) * a.h
+    Box(x - 9, y - 9, 18, 18, 9, 0xFFFFFFFF), Box(x - 7, y - 7, 14, 14, 7, HsvColor(P.hue, P.sat, P.val))
+    x := b.x + 7 + P.hue / 360 * (b.w - 14), y := b.y + b.h / 2
+    Box(x - 10, y - 10, 20, 20, 10, 0xFFFFFFFF), Box(x - 8, y - 8, 16, 16, 8, HsvColor(P.hue, 1, 1))
+    DrawText(HasKeyboard() ? "Type or paste a color code  ·  Enter goes back to emojis" : "Point here or click to type"
+        , 24, height - 36, PANEL_W - 48, 24, FONT, 12, C.text3)
+}
+
+ShadeArea() => {x: 18, y: 156, w: PANEL_W - 36, h: 118}
+HueArea() => {x: 18, y: 290, w: PANEL_W - 36, h: 14}
+
+IsPreset(color) {
+    for preset in COLORS
+        if (preset = color)
+            return true
+    return false
+}
+
+ToggleMixer(*) {
+    P.mixing := !P.mixing, P.typed := "", P.drag := ""
+    if !P.mixing
+        RefreshEmojis()
+    else if color := StyleOf(P.folder).color
+        ReadHsv(color)
+    else
+        P.hue := 210, P.sat := 0.7, P.val := 1
+    P.end := A_TickCount + 30000
+    Draw()
+}
+
+UseColor(color) {
+    ReadHsv(color), P.typed := ""
+    KeepStyle("color", color)
+}
+
+; Follows the mouse while you drag inside the square or the bar.
+DragColor() {
+    if (P.drag = "shade")
+        a := ShadeArea(), P.sat := Fraction(P.mx, a.x, a.w), P.val := 1 - Fraction(P.my, a.y, a.h)
+    else
+        a := HueArea(), P.hue := 360 * Fraction(P.mx, a.x + 7, a.w - 14)
+    P.typed := "", P.end := A_TickCount + 30000
+    KeepStyle("color", HsvColor(P.hue, P.sat, P.val), false)   ; saved when you release
+}
+
+Fraction(value, from, size) => Max(0, Min(1, (value - from) / size))
+
+HsvColor(h, s, v) {
+    part(n) {
+        k := Mod(n + h / 60, 6)
+        return Round(255 * (v - v * s * Max(0, Min(k, 4 - k, 1))))
+    }
+    return 0xFF000000 | part(5) << 16 | part(3) << 8 | part(1)
+}
+
+ReadHsv(color) {
+    r := (color >> 16 & 255) / 255, g1 := (color >> 8 & 255) / 255, b := (color & 255) / 255
+    high := Max(r, g1, b), range := high - Min(r, g1, b)
+    P.val := high, P.sat := high ? range / high : 0
+    if range   ; grays have no hue: the one you had stays
+        P.hue := Mod(60 * (high = r ? (g1 - b) / range + 6 : high = g1 ? (b - r) / range + 2 : (r - g1) / range + 4), 360)
+}
+
+GradientBox(a, radius, from, to, vertical) {
+    p1 := Buffer(8), p2 := Buffer(8), brush := 0
+    NumPut("Float", a.x, "Float", a.y, p1)
+    NumPut("Float", vertical ? a.x : a.x + a.w, "Float", vertical ? a.y + a.h : a.y, p2)
+    DllCall("gdiplus\GdipCreateLineBrush", "Ptr", p1, "Ptr", p2, "UInt", from, "UInt", to, "Int", 3, "Ptr*", &brush)
+    FillAndFree(brush, a.x, a.y, a.w, a.h, radius)
+}
+
+; All the hues, from left to right.
+HueBox(x, y, w, h, radius) {
+    p1 := Buffer(8), p2 := Buffer(8), brush := 0, tones := Buffer(28), spots := Buffer(28)
+    NumPut("Float", x, "Float", y, p1), NumPut("Float", x + w, "Float", y, p2)
+    Loop 7
+        NumPut("UInt", HsvColor((A_Index - 1) * 60, 1, 1), tones, (A_Index - 1) * 4), NumPut("Float", (A_Index - 1) / 6, spots, (A_Index - 1) * 4)
+    DllCall("gdiplus\GdipCreateLineBrush", "Ptr", p1, "Ptr", p2, "UInt", 0xFFFF0000, "UInt", 0xFFFF0000, "Int", 3, "Ptr*", &brush)
+    DllCall("gdiplus\GdipSetLinePresetBlend", "Ptr", brush, "Ptr", tones, "Ptr", spots, "Int", 7)
+    FillAndFree(brush, x, y, w, h, radius)
+}
+
+FillAndFree(brush, x, y, w, h, radius) {
+    path := RoundedPath(x, y, w, h, radius)
+    DllCall("gdiplus\GdipFillPath", "Ptr", G, "Ptr", brush, "Ptr", path)
+    DllCall("gdiplus\GdipDeletePath", "Ptr", path)
+    DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+}
+
 SetColor(color) {
+    if (P.mixing && color)
+        return UseColor(color)
     if (color || StyleOf(P.folder).color)
         SetStyle("color", color || StyleOf(P.folder).color)
 }
@@ -1019,15 +1260,19 @@ DrawScroll(y, h, rows, total) {
     Box(PANEL_W - 8, y + (h - size) * P.top / (total - rows), 3, size, 1.5, C.hover)
 }
 
-; A folder with its emoji and color.
+; The color of a folder goes behind its name.
+PaintName(name, x, y, w, h, strong := false) {
+    if color := StyleOf(name).color
+        Box(x, y, w, h, 8, color & 0xFFFFFF | (strong ? 0x8C000000 : 0x5E000000))
+}
+
+; The emoji of a folder, always without color behind it so it stands out.
 DrawTile(name, x, y, size) {
     style := StyleOf(name)
-    if style.color
-        Box(x, y, size, size, size * 0.28, style.color & 0xFFFFFF | 0x47000000)
     if (style.emoji != "")
         DrawEmoji(style.emoji, x + size / 2, y + size / 2, size * 0.62)
     else
-        DrawIcon(0xF12B, x, y, size, size, size * 0.54, style.color || C.text2, 1)
+        DrawIcon(0xF12B, x, y, size, size, size * 0.54, C.text2, 1)
 }
 
 ; Places the folder buttons of the first panel: one row if they all fit, otherwise two.
@@ -1035,7 +1280,7 @@ ArrangeChips() {
     Loop 2 {
         rows := A_Index, list := [], x := 16, row := 0
         for item in P.folders {
-            w := Min(TextWidth(item.name, FONT, 13) + 28 + (StyleOf(item.name).emoji != "" ? 22 : 0), 160)
+            w := Min(TextWidth(item.name, FONT, 13) + 28 + EmojiRoom(item.name), 170)
             if (x + w > PANEL_W - 16 - (row = rows - 1 ? 100 : 0)) {
                 if (row = rows - 1)
                     break
@@ -1054,12 +1299,15 @@ ArrangeChips() {
     return {list: list, rows: rows, x: x, all: list.Length < P.folders.Length}
 }
 
+; Space the emoji takes in a button; more if the name is painted, because the emoji stays outside.
+EmojiRoom(name) => StyleOf(name).emoji = "" ? 0 : StyleOf(name).color ? 32 : 22
+
 DrawChip(name, x, y, w) {
-    style := StyleOf(name), left := style.emoji != "" ? 22 : 0
+    style := StyleOf(name), left := EmojiRoom(name)
     over := Zone(x, y, w, 32, FileIn.Bind(name), OpenStyle.Bind(name))
     Box(x, y, w, 32, 16, over ? C.hover : C.chip)
     if style.color
-        Box(x, y, w, 32, 16, style.color & 0xFFFFFF | (over ? 0x73000000 : 0x47000000))
+        Box(x + left, y, w - left, 32, 16, style.color & 0xFFFFFF | (over ? 0x8C000000 : 0x5E000000))
     if left
         DrawEmoji(style.emoji, x + 21, y + 16, 15)
     DrawText(name, x + 14 + left, y, w - 26 - left, 32, FONT, 13, C.text)
@@ -1081,12 +1329,16 @@ DrawMessage(symbol, buttons) {
         x -= 8
     }
     left := withPhoto ? 96 : 70
-    if (P.mode = "done" && styles.Has(P.folder)) {
-        DrawTile(P.folder, left, 24, 28)
-        left += 38
+    if (P.mode = "done") {
+        if withPhoto
+            Zone(16, 16, 66, 44, (*) => ShowInFolder())
+        if styles.Has(P.folder) {
+            DrawTile(P.folder, left - 2, 24, 28)
+            left += 34
+        }
+        DrawText(P.folder, left, 17, x - left, 22, FONT_BOLD, 14, C.text)
+        DrawText(P.folder = Pinned() ? "Next ones go here too" : "Saved", left, 38, x - left, 20, FONT, 12, C.text2)
     }
-    if (P.mode = "done")
-        DrawText(P.title, left, 16, x - left, 44, FONT_BOLD, 14, C.text)
     else {
         DrawText(P.title, left, 17, x - left, 22, FONT_BOLD, 14, C.text)
         DrawText(P.detail, left, 38, x - left, 20, FONT, 12, C.text2)
@@ -1424,29 +1676,16 @@ Sha256(file) {
 ; ==================== Tray ====================
 
 SetUpTray() {
-    global G
     ; Dark menu, like everything else.
     try {
         ux := DllCall("GetModuleHandle", "Str", "uxtheme", "Ptr") || DllCall("LoadLibrary", "Str", "uxtheme", "Ptr")
         DllCall(DllCall("GetProcAddress", "Ptr", ux, "Ptr", 135, "Ptr"), "Int", 2)
         DllCall(DllCall("GetProcAddress", "Ptr", ux, "Ptr", 136, "Ptr"))
     }
-    ; Icon: white folder on red.
-    bmp := 0, hIcon := 0
-    DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", 32, "Int", 32, "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", &bmp)
-    DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", bmp, "Ptr*", &G)
-    PrepareCanvas(1)
-    Box(1, 1, 30, 30, 8, C.brand)
-    DrawIcon(0xF12B, 0, 0, 32, 32, 18, 0xFFFFFFFF, 1)
-    DllCall("gdiplus\GdipDeleteGraphics", "Ptr", G)
-    DllCall("gdiplus\GdipCreateHICONFromBitmap", "Ptr", bmp, "Ptr*", &hIcon)
-    DllCall("gdiplus\GdipDisposeImage", "Ptr", bmp)
-    if hIcon
-        TraySetIcon("HICON:" hIcon)
-
-    A_IconTip := "SnapDrawer " APP_VERSION
+    UpdateTrayIcon()
     m := A_TrayMenu
     m.Delete()
+    m.Add("Keep saving in a folder", ChoosePinned)
     m.Add("Open my screenshots", (*) => Run(SHOTS_DIR))
     m.Add("Customize folders", CustomizeFolders)
     m.Add("Organize older screenshots", AskOrganize)
@@ -1460,7 +1699,31 @@ SetUpTray() {
     m.Add()
     m.Add("Reload", (*) => Reload())
     m.Add("Exit", (*) => ExitApp())
-    m.Default := "Open my screenshots"
+    m.Default := "Keep saving in a folder"
+    m.ClickCount := 1   ; a single click on the icon opens it
+}
+
+; White folder on red; with a pinned folder, its emoji or its color, to know at a glance where screenshots go.
+UpdateTrayIcon() {
+    global G
+    before := Critical("On")
+    bmp := 0, hIcon := 0, name := Pinned(), style := StyleOf(name)
+    DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", 32, "Int", 32, "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", &bmp)
+    DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", bmp, "Ptr*", &G)
+    PrepareCanvas(1)
+    if (style.emoji != "")
+        DrawEmoji(style.emoji, 16, 16, 25)
+    else {
+        Box(1, 1, 30, 30, 8, style.color || C.brand)
+        DrawIcon(name = "" ? 0xF12B : 0xE840, 0, 0, 32, 32, 18, 0xFFFFFFFF, 1)
+    }
+    DllCall("gdiplus\GdipDeleteGraphics", "Ptr", G)
+    DllCall("gdiplus\GdipCreateHICONFromBitmap", "Ptr", bmp, "Ptr*", &hIcon)
+    DllCall("gdiplus\GdipDisposeImage", "Ptr", bmp)
+    if hIcon
+        TraySetIcon("HICON:" hIcon)
+    A_IconTip := name = "" ? "SnapDrawer " APP_VERSION : "SnapDrawer: saving in " name
+    Critical(before)
 }
 
 StartupLink() => A_Startup "\SnapDrawer.lnk"
@@ -1476,7 +1739,7 @@ ToggleStartup(*) {
 CleanUp(*) {
     ; If you exit with a screenshot in the panel, it is still filed in its month.
     if HoldsScreenshot()
-        FileInMonth()
+        FileAuto()
     DllCall("FindCloseChangeNotification", "Ptr", hChanges)
     DllCall("gdiplus\GdiplusShutdown", "UPtr", gdipToken)
 }

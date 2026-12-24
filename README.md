@@ -23,9 +23,21 @@ Take screenshots as usual, for example with `Win + Shift + S`. In the panel:
 
 The panel never interrupts your typing: it only uses the keyboard while the mouse is over it, or after you click it. Folders are created inside `Pictures\Screenshots`, where Windows saves screenshots.
 
+### Keep saving in the same folder
+
+In class all morning? After saving a screenshot, click **Keep here**: the next ones go straight to that folder, with only a small notice, until you change it.
+
+- **Switch folders:** click the icon next to the clock and pick another one.
+- **Stop:** click the icon → **Turn off**, or use **Turn off** in the notice.
+- **Just this one goes elsewhere:** click **Change** in the notice.
+
+You can also use the pin next to each folder in the list, or `F3`. The icon next to the clock shows the folder in use, and it is remembered after a restart.
+
 ### Emojis and colors
 
 Give each folder an emoji and a color to spot it at a glance: **right-click a folder** in the panel, or press `F2` in the list. You can also do it at any time from the icon next to the clock → **Customize folders**.
+
+The color paints the folder's name. Pick one of the 8 presets, or **+** for any color you want: drag, or type or paste its code (`#FF8000`).
 
 Search emojis in English or Spanish, or paste any with `Ctrl + V`. They only show in SnapDrawer; your folders in Windows don't change.
 
